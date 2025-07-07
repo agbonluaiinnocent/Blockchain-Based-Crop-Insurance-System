@@ -9,6 +9,11 @@
 (define-constant ERR_INVALID_WEATHER_DATA (err u107))
 (define-constant ERR_NOT_ORACLE (err u108))
 
+(define-constant ERR_INVALID_RISK_SCORE (err u109))
+(define-constant ERR_LOCATION_NOT_ASSESSED (err u110))
+(define-constant ERR_CROP_NOT_SUPPORTED (err u111))
+
+
 (define-data-var contract-balance uint u0)
 (define-data-var policy-counter uint u0)
 (define-data-var oracle-address (optional principal) none)
@@ -248,5 +253,107 @@
       false
     )
     false
+  )
+)
+
+(define-map location-risk-scores
+  { location: (string-ascii 100) }
+  { 
+    risk-score: uint,
+    historical-events: uint,
+    last-updated: uint
+  }
+)
+
+(define-map crop-risk-multipliers
+  { crop-type: (string-ascii 50) }
+  { 
+    base-multiplier: uint,
+    volatility-score: uint
+  }
+)
+
+(define-data-var base-premium-rate uint u100)
+
+(define-public (update-location-risk 
+  (location (string-ascii 100))
+  (risk-score uint)
+  (historical-events uint)
+)
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+    (asserts! (and (>= risk-score u1) (<= risk-score u100)) ERR_INVALID_RISK_SCORE)
+    
+    (map-set location-risk-scores
+      { location: location }
+      {
+        risk-score: risk-score,
+        historical-events: historical-events,
+        last-updated: stacks-block-height
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-public (set-crop-risk-multiplier
+  (crop-type (string-ascii 50))
+  (base-multiplier uint)
+  (volatility-score uint)
+)
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+    (asserts! (and (>= base-multiplier u50) (<= base-multiplier u200)) ERR_INVALID_RISK_SCORE)
+    (asserts! (and (>= volatility-score u1) (<= volatility-score u10)) ERR_INVALID_RISK_SCORE)
+    
+    (map-set crop-risk-multipliers
+      { crop-type: crop-type }
+      {
+        base-multiplier: base-multiplier,
+        volatility-score: volatility-score
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-public (calculate-recommended-premium
+  (coverage-amount uint)
+  (crop-type (string-ascii 50))
+  (location (string-ascii 100))
+  (duration-blocks uint)
+)
+  (let
+    (
+      (location-data (unwrap! (map-get? location-risk-scores { location: location }) ERR_LOCATION_NOT_ASSESSED))
+      (crop-data (unwrap! (map-get? crop-risk-multipliers { crop-type: crop-type }) ERR_CROP_NOT_SUPPORTED))
+      (base-premium (/ (* coverage-amount (var-get base-premium-rate)) u10000))
+      (risk-adjustment (/ (* base-premium (get risk-score location-data)) u100))
+      (crop-adjustment (/ (* risk-adjustment (get base-multiplier crop-data)) u100))
+      (duration-factor (/ (* duration-blocks u100) u52560))
+      (final-premium (/ (* crop-adjustment duration-factor) u100))
+    )
+    (ok final-premium)
+  )
+)
+
+(define-read-only (get-location-risk (location (string-ascii 100)))
+  (map-get? location-risk-scores { location: location })
+)
+
+(define-read-only (get-crop-risk-multiplier (crop-type (string-ascii 50)))
+  (map-get? crop-risk-multipliers { crop-type: crop-type })
+)
+
+(define-read-only (get-base-premium-rate)
+  (var-get base-premium-rate)
+)
+
+(define-public (set-base-premium-rate (rate uint))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+    (asserts! (and (>= rate u50) (<= rate u500)) ERR_INVALID_RISK_SCORE)
+    (var-set base-premium-rate rate)
+    (ok true)
   )
 )
